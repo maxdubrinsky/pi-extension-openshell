@@ -169,6 +169,12 @@ OPENSHELL_TEST_GATEWAY=http://127.0.0.1:28080 node --test test/live.test.ts
 
 Sandbox names are limited to 19 characters by the gateway, and image pulls happen on the compute driver, so a first create can be slow.
 
+`dev-gateway.sh` runs the gateway and supervisor release that matches the installed SDK (`OPENSHELL_IMAGE_TAG=latest` to override), since SDK `X.Y.Z` is built from core `vX.Y.Z`.
+
+### Automated SDK updates
+
+New `@ai-openshell/sdk` releases are picked up by a maintainer bot that pushes a `bot/sdk-<version>` branch and opens a PR. `ci` runs typecheck, unit tests, and the live test against the matching gateway. When it passes, `release` squash-merges the PR and publishes to npm with provenance. A failing run, a PR labelled `sdk-breaking`, or a bot that could not prepare the update opens an issue assigned to the maintainer instead (`sdk-alert`). Label a bot PR `hold` to stop it merging.
+
 ## Limits
 
 - The SDK ships no file-transfer RPC, so there is no upload/download tool; small payloads go through `openshell_exec`.

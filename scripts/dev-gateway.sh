@@ -21,12 +21,17 @@ NAME=openshell-gateway-test
 HOST_PORT=${OPENSHELL_DEV_PORT:-28080}
 HEALTH_PORT=${OPENSHELL_DEV_HEALTH_PORT:-28081}
 DIR=${OPENSHELL_DEV_DIR:-$HOME/openshell}
-SUPERVISOR=$DIR/supervisor/openshell-supervisor
+# SDK X.Y.Z is built from core vX.Y.Z, so test against the gateway release that
+# matches the installed SDK. OPENSHELL_IMAGE_TAG overrides (e.g. "latest").
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SDK_VERSION=$(node -p "require('$ROOT/node_modules/@ai-openshell/sdk/package.json').version" 2>/dev/null || true)
+TAG=${OPENSHELL_IMAGE_TAG:-${SDK_VERSION:-latest}}
+SUPERVISOR=$DIR/supervisor/$TAG/openshell-supervisor
 TLS=$DIR/tls
 STATE=$DIR/state
 CONFIG_FILE=$DIR/gateway-test.toml
-IMAGE=quay.io/ai-openshell/gateway:latest
-SUPERVISOR_IMAGE=quay.io/ai-openshell/supervisor:latest
+IMAGE=quay.io/ai-openshell/gateway:$TAG
+SUPERVISOR_IMAGE=quay.io/ai-openshell/supervisor:$TAG
 # The gateway container runs as this uid and must own its state and key material.
 GATEWAY_UID=1000
 
@@ -43,7 +48,7 @@ own_for_gateway() {
 }
 
 prepare() {
-  mkdir -p "$DIR/supervisor" "$TLS" "$STATE"
+  mkdir -p "$(dirname "$SUPERVISOR")" "$TLS" "$STATE"
   if [ ! -x "$SUPERVISOR" ]; then
     echo "extracting the sandbox supervisor binary"
     docker pull -q "$SUPERVISOR_IMAGE" >/dev/null
@@ -100,7 +105,7 @@ up() {
     "$IMAGE" --bind-address 0.0.0.0 --port "$HOST_PORT" >/dev/null
   sleep 10
   if docker ps --filter "name=$NAME" --format '{{.Status}}' | grep -q '^Up'; then
-    echo "gateway: http://127.0.0.1:$HOST_PORT"
+    echo "gateway $TAG: http://127.0.0.1:$HOST_PORT"
     echo
     echo "run the live test with:"
     echo "  OPENSHELL_TEST_GATEWAY=http://127.0.0.1:$HOST_PORT node --test test/live.test.ts"

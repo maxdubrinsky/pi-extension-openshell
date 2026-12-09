@@ -1,0 +1,105 @@
+name: release
+
+# Unattended path: the maintainer bot opens a PR from a bot/sdk-* branch, ci
+# passes on it, this workflow squash-merges it and publishes to npm.
+# Manual path: run this workflow from the Actions tab to publish main.
+#
+# Publishing uses npm trusted publishing (OIDC), so no npm token is stored
+# anywhere. Configure it once on npmjs.com for this repo and "release.yml".
+# Merges made with GITHUB_TOKEN do not trigger other workflows, which is why
+# merge and publish live in the same run.
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'bot/sdk-') &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          pr=$(gh pr list -R "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
+            --json number,headRefOid,isDraft,labels \
+            --jq '.[0] // empty')
+          if [ -z "$pr" ]; then
+            echo "no open PR for $BRANCH"; echo "merged=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          num=$(jq -r .number <<<"$pr")
+          if [ "$(jq -r .headRefOid <<<"$pr")" != "$SHA" ]; then
+            echo "PR #$num moved past the tested commit; waiting for its own ci run"
+            echo "merged=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$(jq -r .isDraft <<<"$pr")" = "true" ] ||
+             jq -e '.labels[] | select(.name == "sdk-breaking" or .name == "hold")' <<<"$pr" >/dev/null; then
+            echo "PR #$num is a draft or held; leaving it for a human"
+            echo "merged=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          gh pr merge "$num" -R "$GITHUB_REPOSITORY" --squash --delete-branch --match-head-commit "$SHA"
+          echo "merged=true" >>"$GITHUB_OUTPUT"
+
+  publish:
+    needs: merge
+    if: >-
+      always() &&
+      (github.event_name == 'workflow_dispatch' || needs.merge.outputs.merged == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      # Do not pass registry-url: setup-node writes an empty _authToken line into
+      # .npmrc that stops npm from using OIDC trusted publishing (setup-node#1551).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if npm view "pi-extension-openshell@$version" version >/dev/null 2>&1; then
+            echo "published=true" >>"$GITHUB_OUTPUT"
+            echo "$version is already on npm; nothing to publish"
+          else
+            echo "published=false" >>"$GITHUB_OUTPUT"
+          fi
+      # prepublishOnly runs typecheck and the unit tests again.
+      - if: steps.version.outputs.published == 'false'
+        run: npm publish --provenance --access public
+      - if: steps.version.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" -R "$GITHUB_REPOSITORY" \
+            --target "$(git rev-parse HEAD)" --title "v$VERSION" --generate-notes

@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      # The live test drives every tool against a real gateway. dev-gateway.sh
+      # pins the gateway and supervisor images to the installed SDK version.
+      - name: Start a gateway matching the SDK
+        run: |
+          ./scripts/dev-gateway.sh up
+          for _ in $(seq 60); do
+            (echo > /dev/tcp/127.0.0.1/28080) 2>/dev/null && exit 0 || sleep 2
+          done
+          echo "gateway never accepted connections on 28080" >&2
+          exit 1
+      - name: Live test
+        env:
+          OPENSHELL_TEST_GATEWAY: http://127.0.0.1:28080
+        run: node --test test/live.test.ts
+      - name: Gateway logs
+        if: failure()
+        run: docker logs openshell-gateway-test 2>&1 | tail -200 || true

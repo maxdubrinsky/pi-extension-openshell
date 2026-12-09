@@ -1,0 +1,77 @@
+name: sdk-alert
+
+# Files (or updates) one issue per SDK version when the unattended update
+# needs a human, and assigns it to the maintainer so GitHub notifies them.
+# Issues come from github-actions[bot]: GitHub does not notify you about
+# your own actions, so the bot's own token could not do this.
+
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+  pull_request:
+    types: [labeled]
+  repository_dispatch:
+    types: [sdk-bot-failed]
+
+permissions:
+  contents: read
+
+env:
+  MAINTAINER: maxdubrinsky
+
+jobs:
+  alert:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'failure' &&
+        (github.event.workflow_run.name == 'release' ||
+          startsWith(github.event.workflow_run.head_branch, 'bot/sdk-'))) ||
+      (github.event_name == 'pull_request' &&
+        github.event.label.name == 'sdk-breaking' &&
+        startsWith(github.event.pull_request.head.ref, 'bot/sdk-')) ||
+      github.event_name == 'repository_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          DISPATCH_SDK: ${{ github.event.client_payload.sdk }}
+          DISPATCH_SUMMARY: ${{ github.event.client_payload.summary }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            workflow_run)
+              sdk=${RUN_BRANCH#bot/sdk-}
+              [ "$sdk" = "$RUN_BRANCH" ] && sdk=main
+              why="The \`$RUN_NAME\` workflow failed: $RUN_URL"
+              ;;
+            pull_request)
+              sdk=${PR_BRANCH#bot/sdk-}
+              why="The maintainer bot judged this update breaking and left a draft PR: $PR_URL"$'\n\n'"$PR_BODY"
+              ;;
+            repository_dispatch)
+              sdk=${DISPATCH_SDK:-unknown}
+              why="The maintainer bot could not prepare the update."$'\n\n'"$DISPATCH_SUMMARY"
+              ;;
+          esac
+          title="@ai-openshell/sdk $sdk update needs attention"
+          printf '@%s\n\n%s\n' "$MAINTAINER" "$why" >body.md
+          existing=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" \
+            --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" -R "$GITHUB_REPOSITORY" --body-file body.md
+          else
+            gh label create sdk-update -R "$GITHUB_REPOSITORY" --color 76B900 \
+              --description "Automated SDK update" 2>/dev/null || true
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body-file body.md \
+              --assignee "$MAINTAINER" --label sdk-update
+          fi
