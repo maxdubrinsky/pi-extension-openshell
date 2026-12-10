@@ -1,6 +1,6 @@
 {
   "name": "pi-extension-openshell",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Manage NVIDIA OpenShell sandboxes from the pi coding agent through the official TypeScript SDK",
   "type": "module",
   "license": "Apache-2.0",
@@ -26,6 +26,7 @@
   },
   "files": [
     "src",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],

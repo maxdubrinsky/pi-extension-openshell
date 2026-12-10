@@ -59,7 +59,7 @@ The default local gateway requires mTLS, so point `clientCert`/`clientKey` at th
 | `openshell_list` | Sandboxes with phase, age, workspace, template, labels; label selectors and an all-workspaces admin view |
 | `openshell_create` | Create from an image or workload template, with labels, environment, providers, GPU, exposed service ports, and a create-time policy file; optionally waits for ready |
 | `openshell_exec` | Run a string (via `/bin/sh -lc`) or an exact argv, streamed, with exit code, stdout/stderr, and middle truncation for large output; `background: true` returns a job id instead |
-| `openshell_jobs` | Background exec jobs: list, read state and output tail, wait with progress, or stop |
+| `openshell_jobs` | Background exec jobs: list, read state and output tail with deltas since your last check, wait (returns on exit, new output, timeout, or interrupt), or stop |
 | `openshell_logs` | Tail gateway logs and platform events with level and source filters |
 | `openshell_lifecycle` | Stop, start, suspend, or resume, reporting the resulting phase |
 | `openshell_delete` | Delete with the typed outcome, waiting for cleanup when it is only accepted |
@@ -125,10 +125,15 @@ openshell_exec { sandbox: "writer", command: "python3 draft.py", background: tru
      stderr log: ~/.local/state/pi-openshell/jobs/20261124T193000123Z-j1-writer.stderr.log
 ```
 
-The call returns immediately, so the agent keeps working. Two things bring it back:
+The call returns immediately, so the agent keeps working. Three things bring it back:
 
 - **On exit**, the session is woken with a custom message holding the exit code, duration, byte counts, and the tail of both streams, plus the log paths. It is delivered as a follow-up, so it lands when the current turn has nothing left to do. Pass `notify: false` to start a job quietly.
-- **On demand**, `openshell_jobs { action: "status", id: "j1" }` returns the state and the retained tail of each stream, and `openshell_jobs { action: "wait", id: "j1", timeout_secs: 60 }` blocks for a bounded time while streaming progress. That is how a partial draft gets reviewed mid-run: wait, read the tail, decide, wait again.
+- **On a stall**, the session is woken when a still-running job has produced no output for the stall window (default 120s, `stall_after_secs` to change it, `0` to disable). A deadlocked run looks exactly like a busy one from the outside, and its exit wake would never fire, so silence is the only signal available. The message says how long it has been quiet and includes the tail, so the decision is read the tail, redirect the work, or stop it.
+- **On demand**, `openshell_jobs { action: "status", id: "j1" }` returns the state, the retained tail of each stream, and how many bytes arrived since the previous check, plus a `looks stalled` line when the job is running but silent. `openshell_jobs { action: "wait", id: "j1", timeout_secs: 60 }` blocks for a bounded time and returns on whichever comes first: the job ending, new output, the timeout, or an interrupt. Reading the deltas and the tail between waits is how a partial draft gets reviewed mid-run.
+
+Waits return on output as well as on exit because a wait that can only end at completion or at a timeout leaves the agent guessing a duration. Two waits in a row that return with no new bytes mean the job is not progressing: read the tail and stop it rather than waiting longer. Pass `until: "exit"` for the pre-0.2 behavior of blocking until the job ends; a stall still ends that wait, so neither mode can be held hostage by a job that will never finish.
+
+Background jobs used to be observable only when they ended, which is why 0.2.0 changed these semantics. See [CHANGELOG.md](CHANGELOG.md) for the compatibility notes.
 
 Full output is never truncated in a job: stdout and stderr go to separate log files, so pi's own `read` tool can page through them, or diff successive snapshots of a file the command is writing. `action: "stop"` aborts a running job; `action: "list"` shows every job in this process.
 
@@ -180,10 +185,11 @@ New `@ai-openshell/sdk` releases are picked up by a maintainer bot that pushes a
 - The SDK ships no file-transfer RPC, so there is no upload/download tool; small payloads go through `openshell_exec`.
 - `openshell_forward` binds in this process, so forwards end when pi exits.
 - Background exec jobs are process-lifetime too: a reload or restart aborts them and forgets the job list, though their log files remain.
+- Stall reporting is a silence heuristic, not a health check: a job that is legitimately quiet (a long build with no progress output) is reported once per quiet stretch, and a job that is spinning and chatty never is.
 - Provider credential export (`client.providers.getCredentials`) is deliberately not exposed: it returns raw secrets and needs operator mTLS.
 - Default-deny egress can make sandbox setup look broken: DNS for an unlisted host is refused before any TCP attempt, which is the deny you want to see, not an error.
 - Large exec stdout can come back with exit code 74 and `exec output could not be delivered intact` from the supervisor even when the command succeeded; treat output as authoritative and the code as unreliable in that case.
 
 ## License
 
-Apache-2.0.
+Apache-2.0. See [CHANGELOG.md](CHANGELOG.md) for release history.

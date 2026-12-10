@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { describeError } from "../client.ts";
 import { workspaceScope, type Context } from "../context.ts";
 import { formatBytes, oneLine, truncateMiddle } from "../format.ts";
-import { describeJob, JobManager, type JobSnapshot, type JobStatus } from "../jobs.ts";
+import { describeJob, formatDuration, JobManager, STALL_AFTER_MS, type JobSnapshot, type JobStatus, type WaitReason } from "../jobs.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 interface ExecDetails {
@@ -22,9 +22,21 @@ interface JobDetails {
   jobs: JobSnapshot[];
 }
 
-function jobText({ job, stdoutTail, stderrTail }: JobStatus, note?: string): string {
+function jobText({ job, stdoutTail, stderrTail, stdoutDelta, stderrDelta, idleMs, stalled }: JobStatus, note?: string): string {
+  const telemetry: string[] = [];
+  if (job.phase === "running") {
+    telemetry.push(
+      `+${formatBytes(stdoutDelta)} stdout, +${formatBytes(stderrDelta)} stderr since your last check; no output for ${formatDuration(idleMs)}`,
+    );
+  }
+  if (stalled) {
+    telemetry.push(
+      `looks stalled: silent for ${formatDuration(idleMs)} while still running. Read the tail for the last thing it did, then stop it with { action: "stop" } if it is not progressing.`,
+    );
+  }
   return [
     describeJob(job),
+    ...telemetry,
     ...(note ? [note] : []),
     "",
     `stdout log: ${job.logs.stdout}`,
@@ -32,6 +44,22 @@ function jobText({ job, stdoutTail, stderrTail }: JobStatus, note?: string): str
     ...(stdoutTail ? ["", "stdout tail:", stdoutTail] : []),
     ...(stderrTail ? ["", "stderr tail:", stderrTail] : []),
   ].join("\n");
+}
+
+/** What a wait returning for each reason should tell the agent. */
+function waitNote(reason: WaitReason, elapsedSecs: number, status: JobStatus): string | undefined {
+  if (reason === "exited") return undefined;
+  if (reason === "aborted") return `stopped waiting after ${elapsedSecs}s; the job is still ${status.job.phase}`;
+  if (reason === "stalled") {
+    return `still running with no output for ${formatDuration(status.idleMs)}, so the wait ended early rather than blocking on a job that may never finish. Read the tail, then stop it with { action: "stop" } if it is stuck.`;
+  }
+  if (reason === "output") {
+    return `still running after ${elapsedSecs}s, but new output arrived, so it is progressing. Decide from the tail whether to keep waiting.`;
+  }
+  if (status.stalled) {
+    return `still running after ${elapsedSecs}s with no output for ${formatDuration(status.idleMs)}. Waiting again is unlikely to help: read the tail and stop the job if it is stuck.`;
+  }
+  return `still running after ${elapsedSecs}s with no new output; wait again only if the job is expected to be quiet.`;
 }
 
 interface ForwardEntry {
@@ -54,9 +82,10 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
   // A finished background job pulls the agent's focus back: delivered as a
   // follow-up so it lands when the current turn has nothing left to do.
   if (typeof pi.sendMessage === "function") {
-    jobs.setWaker((content) => {
+    jobs.setWaker((content, kind) => {
+      // Distinct custom types so a consumer can tell a stall apart from a completion.
       pi.sendMessage(
-        { customType: "openshell-job", content, display: true },
+        { customType: kind === "stall" ? "openshell-job-stall" : "openshell-job", content, display: true },
         { deliverAs: "followUp", triggerTurn: true },
       );
     });
@@ -96,7 +125,14 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
         }),
       ),
       notify: Type.Optional(
-        Type.Boolean({ description: "Background jobs: wake this session when the command exits (default true)." }),
+        Type.Boolean({ description: "Background jobs: wake this session when the command exits or stalls (default true)." }),
+      ),
+      stall_after_secs: Type.Optional(
+        Type.Integer({
+          minimum: 0,
+          maximum: 86400,
+          description: "Background jobs: wake this session when the command has produced no output for this long (default 120s; 0 disables).",
+        }),
       ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
@@ -120,7 +156,9 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
             environment: params.environment,
             timeoutSecs,
             notify: params.notify !== false,
+            ...(params.stall_after_secs !== undefined ? { stallAfterSecs: params.stall_after_secs } : {}),
           });
+          const stallSecs = params.stall_after_secs ?? STALL_AFTER_MS / 1000;
           return {
             content: [
               {
@@ -129,7 +167,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
                   `started ${job.id} in ${job.sandbox}: ${job.command}`,
                   `stdout log: ${job.logs.stdout}`,
                   `stderr log: ${job.logs.stderr}`,
-                  `This session is woken when it exits. Review output meanwhile with openshell_jobs { action: "status", id: "${job.id}" } or by reading the log files.`,
+                  `This session is woken when it exits${stallSecs > 0 ? `, or if it goes ${stallSecs}s without output` : ""}. Review output meanwhile with openshell_jobs { action: "status", id: "${job.id}" } or by reading the log files.`,
                 ].join("\n"),
               },
             ],
@@ -217,14 +255,21 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
       "Inspect and steer background exec jobs started with openshell_exec { background: true }: list them, read a job's state and output tail, wait for it with progress updates, or stop it. Full output lives in per-job log files that can also be read directly.",
     promptSnippet: "List, inspect, wait for, or stop background sandbox exec jobs",
     promptGuidelines: [
-      "After openshell_exec { background: true }, use openshell_jobs { action: \"status\" } to review output as it arrives, or action \"wait\" to block for a bounded time while streaming progress; the session is also woken when the job exits.",
+      "After openshell_exec { background: true }, the session is already woken when the job exits or stalls, so prefer doing other work over blocking on it. Use openshell_jobs { action: \"status\" } for a cheap check, including how much output arrived since the last check.",
+      "openshell_jobs { action: \"wait\" } returns on exit, on new output, on a stall, on timeout, or on interrupt, so keep the first wait short (30-60s) and act on what comes back. A wait that returns with no new output is a signal to inspect or stop the job, not to wait again with a longer timeout.",
       "Use openshell_jobs { action: \"stop\" } to abandon a background job instead of starting a second one against the same files.",
     ],
     parameters: Type.Object({
       action: StringEnum(["list", "status", "wait", "stop"] as const),
       id: Type.Optional(Type.String({ description: "Job id, or a sandbox name to match its most recent job." })),
       timeout_secs: Type.Optional(
-        Type.Integer({ minimum: 1, maximum: 3600, description: "How long wait blocks for completion (default 30s)." }),
+        Type.Integer({ minimum: 1, maximum: 3600, description: "Max seconds wait blocks (default 30s). It returns earlier on exit or new output." }),
+      ),
+      until: Type.Optional(
+        StringEnum(["output", "exit"] as const, {
+          description:
+            "wait: return on the next output byte as well as on exit (default \"output\"), or only when the job ends (\"exit\"). A stall always ends the wait.",
+        }),
       ),
       max_output_chars: Type.Optional(
         Type.Integer({ minimum: 500, maximum: 200000, description: "Cap for the returned stdout/stderr tail (default 4000)." }),
@@ -288,22 +333,13 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
               });
             }, 1000)
           : undefined;
-        const { status, timedOut } = await jobs.wait(params.id, timeoutSecs * 1000, signal).finally(() => {
-          if (ticker) clearInterval(ticker);
-        });
-        if (signal?.aborted) {
-          return {
-            content: [{ type: "text" as const, text: `stopped waiting on ${status.job.id}; it is still ${status.job.phase}` }],
-            details: { jobs: [status.job] } satisfies JobDetails,
-          };
-        }
+        const { status, reason } = await jobs
+          .wait(params.id, timeoutSecs * 1000, signal, { onOutput: params.until !== "exit" })
+          .finally(() => {
+            if (ticker) clearInterval(ticker);
+          });
         return {
-          content: [
-            {
-              type: "text" as const,
-              text: jobText(status, timedOut ? `still running after ${timeoutSecs}s; wait again or keep working` : undefined),
-            },
-          ],
+          content: [{ type: "text" as const, text: jobText(status, waitNote(reason, timeoutSecs, status)) }],
           details: { jobs: [status.job] } satisfies JobDetails,
         };
       } catch (error) {
