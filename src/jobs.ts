@@ -1,7 +1,7 @@
 /**
  * Background exec jobs: run a sandbox command detached from the tool call that
  * started it, keep its full output in log files for review while it runs, and
- * wake the session when it exits.
+ * wake the session when it exits or goes quiet for too long.
  *
  * Jobs live in memory for the pi process, so `/reload` or a restart drops the
  * job list; the log files survive and stay readable.
@@ -18,6 +18,9 @@ import { formatBytes, oneLine } from "./format.ts";
 
 const TAIL_CHARS = 4096;
 const WAKE_TAIL_CHARS = 1500;
+
+/** Default idle window before a still-running job is reported as stalled. */
+export const STALL_AFTER_MS = 120_000;
 
 export type JobPhase = "running" | "exited" | "failed" | "stopped";
 
@@ -38,6 +41,8 @@ export interface JobSnapshot {
   exitCode?: number;
   stdoutBytes: number;
   stderrBytes: number;
+  /** When the last output byte arrived; absent until the job writes something. */
+  lastOutputAt?: number;
   error?: string;
   logs: JobLogs;
 }
@@ -51,13 +56,35 @@ export interface StartJobOptions {
   timeoutSecs: number;
   /** Wake the session when the job exits (default true). */
   notify: boolean;
+  /** Report a still-running job that has been silent this long (0 disables). */
+  stallAfterSecs?: number;
 }
 
 export interface JobStatus {
   job: JobSnapshot;
   stdoutTail: string;
   stderrTail: string;
+  /** Bytes written since the previous status or wait observation. */
+  stdoutDelta: number;
+  stderrDelta: number;
+  /** Milliseconds since the last output, counting from the start when silent. */
+  idleMs: number;
+  /** Running, but silent for longer than the stall window. */
+  stalled: boolean;
 }
+
+/** Why a wait returned: the job ended, produced output, stalled, ran out of time, or was interrupted. */
+export type WaitReason = "exited" | "output" | "stalled" | "timeout" | "aborted";
+
+export interface WaitOutcome {
+  status: JobStatus;
+  /** The job was still running when the wait returned. */
+  timedOut: boolean;
+  reason: WaitReason;
+}
+
+/** Why a background job woke the session. */
+export type WakeKind = "exit" | "stall";
 
 interface Job extends JobSnapshot {
   stdoutTail: string;
@@ -65,6 +92,14 @@ interface Job extends JobSnapshot {
   notify: boolean;
   controller: AbortController;
   done: Promise<void>;
+  stallAfterMs: number;
+  stallTimer?: NodeJS.Timeout;
+  stallReported: boolean;
+  outputWaiters: Set<() => void>;
+  /** Callers blocked in wait() that want to know the job went quiet. */
+  stallWaiters: Set<() => void>;
+  seenStdoutBytes: number;
+  seenStderrBytes: number;
 }
 
 function pushTail(current: string, chunk: string, cap = TAIL_CHARS): string {
@@ -90,6 +125,11 @@ function closeStream(stream: ReturnType<typeof createWriteStream>): Promise<void
   return new Promise((resolve) => stream.end(() => resolve()));
 }
 
+/** Silence longer than the window means the job is not visibly progressing. */
+function isStalled(stallAfterMs: number, idleMs: number): boolean {
+  return stallAfterMs > 0 && idleMs >= stallAfterMs;
+}
+
 function snapshot(job: Job): JobSnapshot {
   const endedAt = job.endedAt;
   return {
@@ -104,6 +144,7 @@ function snapshot(job: Job): JobSnapshot {
     ...(job.exitCode !== undefined ? { exitCode: job.exitCode } : {}),
     stdoutBytes: job.stdoutBytes,
     stderrBytes: job.stderrBytes,
+    ...(job.lastOutputAt ? { lastOutputAt: job.lastOutputAt } : {}),
     ...(job.error ? { error: job.error } : {}),
     logs: job.logs,
   };
@@ -131,10 +172,10 @@ export function describeJob(job: JobSnapshot): string {
 export class JobManager {
   private jobs = new Map<string, Job>();
   private nextId = 1;
-  private wake: ((content: string) => void) | undefined;
+  private wake: ((content: string, kind: WakeKind) => void) | undefined;
 
-  /** How to reach the session from a background completion. */
-  setWaker(wake: (content: string) => void): void {
+  /** How to reach the session from a background completion or stall. */
+  setWaker(wake: (content: string, kind: WakeKind) => void): void {
     this.wake = wake;
   }
 
@@ -159,9 +200,16 @@ export class JobManager {
       notify: options.notify,
       controller: new AbortController(),
       done: Promise.resolve(),
+      stallAfterMs: Math.round((options.stallAfterSecs ?? STALL_AFTER_MS / 1000) * 1000),
+      stallReported: false,
+      outputWaiters: new Set(),
+      stallWaiters: new Set(),
+      seenStdoutBytes: 0,
+      seenStderrBytes: 0,
     };
     this.jobs.set(id, job);
     job.done = this.run(client, job, options);
+    this.scheduleStallCheck(job);
     return snapshot(job);
   }
 
@@ -189,11 +237,28 @@ export class JobManager {
   /** Current state plus the retained tail of each stream. */
   status(reference: string, maxChars: number): JobStatus | undefined {
     const job = this.find(reference);
-    if (!job) return undefined;
+    return job ? this.view(job, maxChars) : undefined;
+  }
+
+  /**
+   * Snapshot for a caller that is about to look at the output. Deltas are
+   * measured against the previous call, so repeated checks show movement rather
+   * than absolute sizes.
+   */
+  private view(job: Job, maxChars = TAIL_CHARS): JobStatus {
+    const stdoutDelta = job.stdoutBytes - job.seenStdoutBytes;
+    const stderrDelta = job.stderrBytes - job.seenStderrBytes;
+    job.seenStdoutBytes = job.stdoutBytes;
+    job.seenStderrBytes = job.stderrBytes;
+    const idleMs = Date.now() - (job.lastOutputAt ?? job.startedAt);
     return {
       job: snapshot(job),
       stdoutTail: tailText(job.stdoutTail, maxChars),
       stderrTail: tailText(job.stderrTail, maxChars),
+      stdoutDelta,
+      stderrDelta,
+      idleMs,
+      stalled: job.phase === "running" && isStalled(job.stallAfterMs, idleMs),
     };
   }
 
@@ -204,6 +269,7 @@ export class JobManager {
     if (job.phase === "running") {
       job.phase = "stopped";
       job.endedAt = Date.now();
+      this.clearStall(job);
       job.controller.abort();
     }
     return snapshot(job);
@@ -214,41 +280,112 @@ export class JobManager {
       if (job.phase !== "running") continue;
       job.phase = "stopped";
       job.endedAt = Date.now();
+      this.clearStall(job);
       job.controller.abort();
     }
   }
 
-  /** Wait for a job to finish, the caller to abort, or `timeoutMs` to pass. */
+  private clearStall(job: Job): void {
+    if (job.stallTimer) {
+      clearTimeout(job.stallTimer);
+      job.stallTimer = undefined;
+    }
+    // Keeps a late timer from reporting a job that has already been stopped.
+    job.stallReported = true;
+  }
+
+  /**
+   * Wait for the job to end, for it to produce output, for `timeoutMs` to pass,
+   * or for the caller to abort. Waiting on output as well as completion is what
+   * makes supervision responsive: a deadlocked job otherwise looks exactly like
+   * a busy one until the wait burns out.
+   */
   async wait(
     reference: string,
     timeoutMs: number,
     signal?: AbortSignal,
-  ): Promise<{ status: JobStatus; timedOut: boolean }> {
+    options: { onOutput?: boolean } = {},
+  ): Promise<WaitOutcome> {
     const job = this.find(reference);
     if (!job) throw new Error(`no job matches ${reference}`);
-    if (job.phase !== "running") return { status: { job: snapshot(job), ...this.tails(job) }, timedOut: false };
-    if (signal?.aborted) return { status: { job: snapshot(job), ...this.tails(job) }, timedOut: true };
+    if (job.phase !== "running") return { status: this.view(job), timedOut: false, reason: "exited" };
+    if (signal?.aborted) return { status: this.view(job), timedOut: true, reason: "aborted" };
+    if (job.stallReported) return { status: this.view(job), timedOut: true, reason: "stalled" };
+
+    const output = options.onOutput === false ? undefined : this.waitForOutput(job);
+    const stall = this.waitForStall(job);
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
     const timeout = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), timeoutMs);
     });
-    const interrupted = new Promise<"timeout">((resolve) => {
-      onAbort = () => resolve("timeout");
+    const interrupted = new Promise<"aborted">((resolve) => {
+      onAbort = () => resolve("aborted");
       signal?.addEventListener("abort", onAbort, { once: true });
     });
-    const outcome = await Promise.race([
-      job.done.then(() => "done" as const),
+    const races: Array<Promise<"exited" | "output" | "stalled" | "timeout" | "aborted">> = [
+      job.done.then(() => "exited" as const),
+      stall.promise,
       timeout,
       interrupted,
-    ]);
+    ];
+    if (output) races.push(output.promise);
+    const reason = await Promise.race(races);
     if (timer) clearTimeout(timer);
     if (onAbort) signal?.removeEventListener("abort", onAbort);
-    return { status: { job: snapshot(job), ...this.tails(job) }, timedOut: outcome !== "done" };
+    output?.cancel();
+    stall.cancel();
+    return { status: this.view(job), timedOut: reason !== "exited", reason };
   }
 
-  private tails(job: Job, maxChars = TAIL_CHARS): { stdoutTail: string; stderrTail: string } {
-    return { stdoutTail: tailText(job.stdoutTail, maxChars), stderrTail: tailText(job.stderrTail, maxChars) };
+  /**
+   * Resolves when the job goes quiet past its stall window, so a caller blocked
+   * on completion is not held there by a job that will never finish.
+   */
+  private waitForStall(job: Job): { promise: Promise<"stalled">; cancel: () => void } {
+    let settle: (value: "stalled") => void = () => {};
+    const promise = new Promise<"stalled">((resolve) => {
+      settle = resolve;
+    });
+    const waiter = () => settle("stalled");
+    job.stallWaiters.add(waiter);
+    return { promise, cancel: () => job.stallWaiters.delete(waiter) };
+  }
+
+  /** Resolves on the next output byte, so a caller can react to progress. */
+  private waitForOutput(job: Job): { promise: Promise<"output">; cancel: () => void } {
+    let settle: (value: "output") => void = () => {};
+    const promise = new Promise<"output">((resolve) => {
+      settle = resolve;
+    });
+    const waiter = () => settle("output");
+    job.outputWaiters.add(waiter);
+    return { promise, cancel: () => job.outputWaiters.delete(waiter) };
+  }
+
+  /**
+   * Report a job that has gone quiet without exiting. Fires once per quiet
+   * stretch: the next output byte re-arms it, so a chatty build never spams.
+   */
+  private scheduleStallCheck(job: Job): void {
+    if (job.stallTimer) {
+      clearTimeout(job.stallTimer);
+      job.stallTimer = undefined;
+    }
+    if (job.phase !== "running" || job.stallReported || job.stallAfterMs <= 0) return;
+    const silence = (job.lastOutputAt ?? job.startedAt) + job.stallAfterMs - Date.now();
+    const timer = setTimeout(() => {
+      job.stallTimer = undefined;
+      if (job.phase !== "running" || job.stallReported) return;
+      const idleMs = Date.now() - (job.lastOutputAt ?? job.startedAt);
+      if (!isStalled(job.stallAfterMs, idleMs)) return this.scheduleStallCheck(job);
+      job.stallReported = true;
+      for (const waiter of job.stallWaiters) waiter();
+      job.stallWaiters.clear();
+      if (job.notify) this.announceStall(job, idleMs);
+    }, Math.max(0, silence));
+    timer.unref?.();
+    job.stallTimer = timer;
   }
 
   private logDir(): string {
@@ -302,6 +439,11 @@ export class JobManager {
           job.stderrTail = pushTail(job.stderrTail, text);
           stderr.write(event.data);
         }
+        job.lastOutputAt = Date.now();
+        job.stallReported = false;
+        this.scheduleStallCheck(job);
+        for (const waiter of job.outputWaiters) waiter();
+        job.outputWaiters.clear();
       }
       if (job.controller.signal.aborted) {
         job.phase = "stopped";
@@ -320,8 +462,29 @@ export class JobManager {
     } finally {
       job.endedAt = Date.now();
       job.durationMs = job.endedAt - job.startedAt;
+      if (job.stallTimer) {
+        clearTimeout(job.stallTimer);
+        job.stallTimer = undefined;
+      }
       await Promise.all([closeStream(stdout), closeStream(stderr)]);
       if (job.notify && job.phase !== "stopped") this.announce(job);
+    }
+  }
+
+  private announceStall(job: Job, idleMs: number): void {
+    if (!this.wake) return;
+    const elapsedMs = Date.now() - job.startedAt;
+    const lines = [
+      `OpenShell exec ${job.id} in sandbox ${job.sandbox} has produced no output for ${formatDuration(idleMs)} and is still running after ${formatDuration(elapsedMs)} (${formatBytes(job.stdoutBytes)} stdout, ${formatBytes(job.stderrBytes)} stderr so far).`,
+      "A quiet job may be working with no output, or it may be deadlocked. Check it with openshell_jobs { action: \"status\" } and read the tail; stop it with { action: \"stop\" } if it is stuck.",
+    ];
+    const tail = tailText(job.stdoutTail, WAKE_TAIL_CHARS);
+    if (tail) lines.push("", "stdout tail:", tail);
+    lines.push("", `Full output: ${job.logs.stdout}`, `Full stderr: ${job.logs.stderr}`);
+    try {
+      this.wake(lines.join("\n"), "stall");
+    } catch {
+      // The session may already be gone; the log files remain.
     }
   }
 
@@ -343,7 +506,7 @@ export class JobManager {
       `Read the logs directly with read, or use openshell_jobs { action: "status", id: "${job.id}" }.`,
     );
     try {
-      this.wake(lines.join("\n"));
+      this.wake(lines.join("\n"), "exit");
     } catch {
       // The session may already be gone; the log files remain.
     }
