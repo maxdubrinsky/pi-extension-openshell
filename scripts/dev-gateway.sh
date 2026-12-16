@@ -1,129 +1,167 @@
 #!/usr/bin/env bash
-# Throwaway local OpenShell gateway for developing and testing this extension.
+# Throwaway local OpenShell gateway on a kind Kubernetes cluster for developing
+# and testing this extension.
 #
-# Runs the published gateway image with the Docker compute driver, TLS disabled,
-# and unauthenticated access enabled, so the SDK can connect over loopback with
-# no certificates. Everything lives under ${OPENSHELL_DEV_DIR:-~/openshell}.
-# Nothing is installed on the host.
+# Installs the published OpenShell Helm chart with TLS disabled and
+# unauthenticated loopback access so the SDK can connect with no certificates.
+# Everything lives in the dedicated kind cluster and ${OPENSHELL_DEV_DIR:-~/openshell};
+# neither ~/.kube/config nor ~/.config/openshell is modified.
 #
-#   ./scripts/dev-gateway.sh up      # create or recreate, then print the URL
-#   ./scripts/dev-gateway.sh down    # remove the container (state is kept)
-#   ./scripts/dev-gateway.sh reset   # remove the container and its state
-#   ./scripts/dev-gateway.sh logs    # follow gateway logs
+#   ./scripts/dev-gateway.sh up      # create or recreate the cluster, then print the URL
+#   ./scripts/dev-gateway.sh down    # delete the kind cluster
+#   ./scripts/dev-gateway.sh reset   # delete the kind cluster and local state dir
+#   ./scripts/dev-gateway.sh logs    # print gateway and controller logs
 #
-# The gateway listens on 28080 (gRPC) and 28081 (health); change the ports below
-# if those are taken. Sandbox containers call back to host.openshell.internal on
-# the same port, so the published and internal ports must match.
+# Needs docker, kind, kubectl, and helm.
 
 set -euo pipefail
 
-NAME=openshell-gateway-test
+CLUSTER=${OPENSHELL_DEV_CLUSTER:-pi-openshell-test}
 HOST_PORT=${OPENSHELL_DEV_PORT:-28080}
-HEALTH_PORT=${OPENSHELL_DEV_HEALTH_PORT:-28081}
+NODE_PORT=${OPENSHELL_DEV_NODE_PORT:-30080}
 DIR=${OPENSHELL_DEV_DIR:-$HOME/openshell}
-# SDK X.Y.Z is built from core vX.Y.Z, so test against the gateway release that
-# matches the installed SDK. OPENSHELL_IMAGE_TAG overrides (e.g. "latest").
+CHART=oci://quay.io/ai-openshell/charts/openshell
+AGENT_SANDBOX_VERSION=${AGENT_SANDBOX_VERSION:-v1.0.3}
+KUBECONFIG_FILE=$DIR/kubeconfig
+
+# SDK X.Y.Z is built from core vX.Y.Z, so test against the Helm chart release
+# that matches the installed SDK. OPENSHELL_IMAGE_TAG overrides (e.g. "latest").
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDK_VERSION=$(node -p "require('$ROOT/node_modules/@ai-openshell/sdk/package.json').version" 2>/dev/null || true)
 TAG=${OPENSHELL_IMAGE_TAG:-${SDK_VERSION:-latest}}
-SUPERVISOR=$DIR/supervisor/$TAG/openshell-supervisor
-TLS=$DIR/tls
-STATE=$DIR/state
-CONFIG_FILE=$DIR/gateway-test.toml
-IMAGE=quay.io/ai-openshell/gateway:$TAG
-SUPERVISOR_IMAGE=quay.io/ai-openshell/supervisor:$TAG
-# The gateway container runs as this uid and must own its state and key material.
-GATEWAY_UID=1000
+CHART_VERSION=${TAG#v}
 
-docker_gid() {
-  stat -c '%g' /var/run/docker.sock
+need() {
+  command -v "$1" >/dev/null 2>&1 || {
+    echo "missing required tool: $1" >&2
+    exit 1
+  }
 }
 
-own_for_gateway() {
-  if [ "$(id -u)" = "0" ]; then
-    chown -R "$GATEWAY_UID:$GATEWAY_UID" "$@"
-  elif [ "$(stat -c '%u' "$1")" != "$GATEWAY_UID" ]; then
-    sudo -n chown -R "$GATEWAY_UID:$GATEWAY_UID" "$@" 2>/dev/null || true
+dump_logs() {
+  export KUBECONFIG=$KUBECONFIG_FILE
+  if [ ! -f "$KUBECONFIG" ]; then
+    kind get kubeconfig --name "$CLUSTER" >"$KUBECONFIG" 2>/dev/null || return 0
   fi
-}
-
-prepare() {
-  mkdir -p "$(dirname "$SUPERVISOR")" "$TLS" "$STATE"
-  if [ ! -x "$SUPERVISOR" ]; then
-    echo "extracting the sandbox supervisor binary"
-    docker pull -q "$SUPERVISOR_IMAGE" >/dev/null
-    local tmp
-    tmp=$(docker create "$SUPERVISOR_IMAGE")
-    docker cp "$tmp:/openshell-supervisor" "$SUPERVISOR"
-    docker rm "$tmp" >/dev/null
-    chmod +x "$SUPERVISOR"
-  fi
-
-  if [ ! -f "$DIR/tls.ready" ]; then
-    echo "generating the sandbox launch-signing bundle"
-    # generate-certs chmods its output, so it has to run as a user that owns the mount.
-    docker run --rm --user 0 -v "$TLS:/out" "$IMAGE" generate-certs --output-dir /out >/dev/null
-    own_for_gateway "$TLS" "$STATE"
-    touch "$DIR/tls.ready"
-  fi
-
-  cat >"$CONFIG_FILE" <<EOF
-[openshell]
-version = 2
-
-[openshell.gateway]
-bind_address         = "0.0.0.0:$HOST_PORT"
-health_bind_address  = "0.0.0.0:$HEALTH_PORT"
-metrics_bind_address = "0.0.0.0:29090"
-log_level            = "info"
-
-[openshell.gateway.auth]
-allow_unauthenticated_users = true
-EOF
+  echo "=== pods ==="
+  kubectl get pods -A -o wide || true
+  echo "=== events (openshell) ==="
+  kubectl -n openshell get events --sort-by=.lastTimestamp || true
+  for ns in openshell agent-sandbox-system; do
+    for pod in $(kubectl -n "$ns" get pods -o name 2>/dev/null || true); do
+      echo "=== $ns/$pod ==="
+      kubectl -n "$ns" logs "$pod" --all-containers --tail=120 || true
+    done
+  done
 }
 
 up() {
-  prepare
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker run -d --name "$NAME" \
-    --group-add "$(docker_gid)" \
-    -p "$HOST_PORT:$HOST_PORT" -p "$HEALTH_PORT:8081" \
-    -v "$STATE:/var/openshell" \
-    -v "$TLS:/var/openshell/tls:ro" \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v "$SUPERVISOR:$SUPERVISOR:ro" \
-    -v "$CONFIG_FILE:/etc/openshell/gateway.toml:ro" \
-    -e HOME=/var/openshell \
-    -e XDG_STATE_HOME=/var/openshell/state \
-    -e OPENSHELL_LOCAL_TLS_DIR=/var/openshell/tls \
-    -e OPENSHELL_GATEWAY_CONFIG=/etc/openshell/gateway.toml \
-    -e OPENSHELL_COMPUTE_DRIVER=docker \
-    -e OPENSHELL_GRPC_ENDPOINT="http://host.openshell.internal:$HOST_PORT" \
-    -e OPENSHELL_DOCKER_SUPERVISOR_BIN="$SUPERVISOR" \
-    -e OPENSHELL_DB_URL=sqlite:/var/openshell/openshell.db \
-    -e OPENSHELL_DISABLE_TLS=true \
-    "$IMAGE" --bind-address 0.0.0.0 --port "$HOST_PORT" >/dev/null
-  sleep 10
-  if docker ps --filter "name=$NAME" --format '{{.Status}}' | grep -q '^Up'; then
-    echo "gateway $TAG: http://127.0.0.1:$HOST_PORT"
-    echo
-    echo "run the live test with:"
-    echo "  OPENSHELL_TEST_GATEWAY=http://127.0.0.1:$HOST_PORT node --test test/live.test.ts"
-  else
+  need docker
+  need kind
+  need kubectl
+  need helm
+
+  mkdir -p "$DIR"
+
+  local version_args=()
+  if [ -n "$CHART_VERSION" ] && [ "$CHART_VERSION" != "latest" ]; then
+    version_args=(--version "$CHART_VERSION")
+    # Core publishes the chart shortly after tagging; wait briefly if needed.
+    for i in $(seq 1 10); do
+      helm show chart "$CHART" "${version_args[@]}" >/dev/null 2>&1 && break
+      if [ "$i" -eq 10 ]; then
+        echo "chart $CHART:$CHART_VERSION not published yet" >&2
+        exit 1
+      fi
+      echo "waiting for chart $CHART_VERSION ($i/10) ..."
+      sleep 30
+    done
+  fi
+
+  if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+    kind delete cluster --name "$CLUSTER" >/dev/null
+  fi
+
+  cat >"$DIR/kind.yaml" <<YAML
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: $NODE_PORT
+        hostPort: $HOST_PORT
+        listenAddress: 127.0.0.1
+YAML
+
+  echo "creating kind cluster $CLUSTER"
+  kind create cluster --name "$CLUSTER" --config "$DIR/kind.yaml" --kubeconfig "$KUBECONFIG_FILE" --wait 120s
+  export KUBECONFIG=$KUBECONFIG_FILE
+
+  echo "installing agent-sandbox $AGENT_SANDBOX_VERSION"
+  kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/$AGENT_SANDBOX_VERSION/sandbox.yaml"
+  for i in $(seq 1 60); do
+    established=$(kubectl get crd/sandboxes.agents.x-k8s.io \
+      -o 'jsonpath={.status.conditions[?(@.type=="Established")].status}' 2>/dev/null || true)
+    [ "$established" != "True" ] || break
+    if [ "$i" -eq 60 ]; then
+      echo "agent-sandbox CRD not established after 120s" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+  kubectl -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=300s
+
+  cat >"$DIR/values.yaml" <<YAML
+server:
+  disableTls: true
+  telemetryEnabled: false
+  auth:
+    allowUnauthenticatedUsers: true
+gatewayConfig:
+  openshell.gateway.auth:
+    allow_unauthenticated_users: true
+service:
+  type: NodePort
+  nodePort: $NODE_PORT
+YAML
+
+  echo "installing openshell chart ($TAG)"
+  if ! helm install openshell "$CHART" "${version_args[@]}" \
+    --namespace openshell --create-namespace \
+    --set fullnameOverride=openshell \
+    --values "$DIR/values.yaml" \
+    --wait --timeout 10m; then
     echo "gateway failed to start:" >&2
-    docker logs "$NAME" 2>&1 | tail -20 >&2
+    dump_logs >&2
     exit 1
   fi
+
+  for i in $(seq 1 60); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$HOST_PORT") 2>/dev/null; then
+      echo "gateway $TAG: http://127.0.0.1:$HOST_PORT"
+      echo
+      echo "run the live test with:"
+      echo "  OPENSHELL_TEST_GATEWAY=http://127.0.0.1:$HOST_PORT node --test test/live.test.ts"
+      return 0
+    fi
+    sleep 2
+  done
+
+  echo "gateway never accepted connections on 127.0.0.1:$HOST_PORT" >&2
+  dump_logs >&2
+  exit 1
 }
 
 down() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
-  echo "removed $NAME (state kept in $STATE)"
+  if command -v kind >/dev/null 2>&1 && kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
+    kind delete cluster --name "$CLUSTER" >/dev/null
+  fi
+  echo "removed kind cluster $CLUSTER"
 }
 
 reset() {
   down
-  sudo -n rm -rf "$STATE" 2>/dev/null || rm -rf "$STATE" 2>/dev/null || true
+  rm -rf "$DIR/kubeconfig" "$DIR/kind.yaml" "$DIR/values.yaml"
   echo "state reset"
 }
 
@@ -131,6 +169,6 @@ case "${1:-up}" in
   up) up ;;
   down) down ;;
   reset) reset ;;
-  logs) docker logs -f "$NAME" ;;
+  logs) dump_logs ;;
   *) echo "usage: $0 [up|down|reset|logs]" >&2; exit 2 ;;
 esac

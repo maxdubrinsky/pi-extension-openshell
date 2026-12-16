@@ -26,7 +26,6 @@
   },
   "files": [
     "src",
-    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
@@ -47,7 +46,7 @@
     }
   },
   "dependencies": {
-    "@ai-openshell/sdk": "^0.1.12",
+    "@ai-openshell/sdk": "^0.1.13",
     "yaml": "^2.8.0"
   },
   "devDependencies": {
