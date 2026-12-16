@@ -155,12 +155,12 @@ npm install
 npm run typecheck
 npm test                 # unit tests; the live test skips without a gateway
 
-./scripts/dev-gateway.sh up     # throwaway Docker gateway on 127.0.0.1:28080
+./scripts/dev-gateway.sh up     # throwaway kind Kubernetes gateway on 127.0.0.1:28080
 OPENSHELL_TEST_GATEWAY=http://127.0.0.1:28080 node --test test/live.test.ts
 ./scripts/dev-gateway.sh down
 ```
 
-`test/live.test.ts` drives every tool against a real gateway: create, list, exec (string, argv, failing exit code), bash routing into and out of a sandbox, logs, policy get and set, egress deny/allow/deny with a real fetch across the boundary, providers, template create and delete, stop/start, and delete-with-confirmation. The dev gateway runs the published image with TLS disabled and unauthenticated loopback access; it is for testing only.
+`test/live.test.ts` drives every tool against a real gateway: create, list, exec (string, argv, failing exit code), bash routing into and out of a sandbox, logs, policy get and set, egress deny/allow/deny with a real fetch across the boundary, providers, template create and delete, stop/start, and delete-with-confirmation. The dev gateway installs the published Helm chart on a throwaway `kind` cluster (needs `docker`, `kind`, `kubectl`, and `helm`) with TLS disabled and unauthenticated loopback access; it is for testing only.
 
 ```bash
 ./scripts/dev-gateway.sh up
@@ -169,7 +169,7 @@ OPENSHELL_TEST_GATEWAY=http://127.0.0.1:28080 node --test test/live.test.ts
 
 Sandbox names are limited to 19 characters by the gateway, and image pulls happen on the compute driver, so a first create can be slow.
 
-`dev-gateway.sh` runs the gateway and supervisor release that matches the installed SDK (`OPENSHELL_IMAGE_TAG=latest` to override), since SDK `X.Y.Z` is built from core `vX.Y.Z`.
+`dev-gateway.sh` installs the OpenShell Helm chart release that matches the installed SDK (`OPENSHELL_IMAGE_TAG=latest` to override), since SDK `X.Y.Z` is built from core `vX.Y.Z`.
 
 ### Automated SDK updates
 
