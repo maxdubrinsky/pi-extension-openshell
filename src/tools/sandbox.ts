@@ -1,37 +1,21 @@
 /** Sandbox lifecycle tools: status, list, create, stop/start/suspend/resume, delete. */
 
-import { readFile } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import type { SandboxRef, SandboxSpec } from "@ai-openshell/sdk";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { parse as parseYaml } from "yaml";
 
 import { describeError } from "../client.ts";
 import { rawWorkspaceScope, workspaceScope, type Context } from "../context.ts";
 import { formatAge, formatLabels, table } from "../format.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ToolHost } from "../host.ts";
+import { loadPolicyFile } from "../policy.ts";
+import { StringEnum } from "../schema.ts";
 
 const MAX_LIST_LIMIT = 500;
 
-async function loadPolicy(path: string, cwd: string): Promise<SandboxSpec["policy"]> {
-  const full = isAbsolute(path) ? path : resolve(cwd, path);
-  const text = await readFile(full, "utf8");
-  try {
-    const parsed: unknown = parseYaml(text);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("expected a policy object at the top level");
-    }
-    return parsed as SandboxSpec["policy"];
-  } catch (error) {
-    throw new Error(`policy file ${full}: ${(error as Error).message}`);
-  }
-}
-
-export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
-  pi.registerTool({
+export function registerSandboxTools(host: ToolHost, context: Context): void {
+  host.registerTool({
     name: "openshell_status",
     label: "OpenShell status",
     description:
@@ -79,7 +63,7 @@ export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_list",
     label: "OpenShell sandboxes",
     description: "List OpenShell sandboxes with phase, age, workspace, template, and labels.",
@@ -146,7 +130,7 @@ export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_create",
     label: "Create OpenShell sandbox",
     description:
@@ -182,7 +166,7 @@ export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
       try {
         const { client } = await context.gateway(ctx.cwd);
         const workspace = await context.workspace(ctx.cwd, params.workspace);
-        const policy = params.policy_file ? await loadPolicy(params.policy_file, ctx.cwd) : undefined;
+        const policy = params.policy_file ? ((await loadPolicyFile(params.policy_file, ctx)) as SandboxSpec["policy"]) : undefined;
         const common = {
           ...workspaceScope(workspace),
           name: params.name,
@@ -239,7 +223,7 @@ export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_lifecycle",
     label: "OpenShell sandbox lifecycle",
     description: "Stop, start, suspend, or resume an existing OpenShell sandbox and report the resulting phase.",
@@ -289,7 +273,7 @@ export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_delete",
     label: "Delete OpenShell sandbox",
     description:

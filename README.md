@@ -10,6 +10,8 @@ The agent gets typed tools for the sandbox lifecycle, exec, logs, policy, provid
 pi install npm:pi-extension-openshell
 ```
 
+In [Pi Roam](#pi-roam), add `npm:pi-extension-openshell` as a plugin instead.
+
 Or try a checkout for one run:
 
 ```bash
@@ -71,6 +73,12 @@ The default local gateway requires mTLS, so point `clientCert`/`clientKey` at th
 | `bash` (overridden) | pi's own bash tool, routed into the selected sandbox; local when nothing is selected |
 
 Policy note: static policy fields (filesystem, landlock, process) can only be set at creation. `openshell_policy set` inherits any static field its file omits from the live policy, so a file may carry only `networkPolicies` and still apply.
+
+## Pi Roam
+
+The same package is a Pi Roam plugin (`roam/`): **Add plugin** on the Plugins page with `npm:pi-extension-openshell`, or `pi-roam plugin install npm:pi-extension-openshell`. It needs Pi Roam 1.10 or newer.
+
+See [`roam/README.md`](roam/README.md) for what differs from the pi CLI.
 
 ## Sandbox the agent's own shell
 
@@ -161,6 +169,9 @@ npm test                 # unit tests; the live test skips without a gateway
 ./scripts/dev-gateway.sh up     # throwaway kind Kubernetes gateway on 127.0.0.1:28080
 OPENSHELL_TEST_GATEWAY=http://127.0.0.1:28080 node --test test/live.test.ts
 ./scripts/dev-gateway.sh down
+
+npm run check:roam       # the Pi Roam plugin; these two need Node 26.15 or newer
+npm run test:roam        # its live test needs OPENSHELL_TEST_GATEWAY too
 ```
 
 `test/live.test.ts` drives every tool against a real gateway: create, list, exec (string, argv, failing exit code), bash routing into and out of a sandbox, logs, policy get and set, egress deny/allow/deny with a real fetch across the boundary, providers, template create and delete, stop/start, and delete-with-confirmation. The dev gateway installs the published Helm chart on a throwaway `kind` cluster (needs `docker`, `kind`, `kubectl`, and `helm`) with TLS disabled and unauthenticated loopback access; it is for testing only.

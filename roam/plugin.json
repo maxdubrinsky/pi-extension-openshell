@@ -1,0 +1,9 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "maxdubrinsky.openshell",
+  "version": "0.3.0",
+  "title": "OpenShell",
+  "description": "Gives the agents tools for OpenShell sandboxes: create them, run commands in them, manage their network egress and read their logs, through an OpenShell gateway.",
+  "icon": "terminal",
+  "requires": ["pi.harness"]
+}

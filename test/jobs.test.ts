@@ -262,3 +262,23 @@ test("wait returns early when the caller is aborted", async () => {
   assert.equal(status.job.phase, "running");
   jobs.stop(job.id);
 });
+
+test("a job's own waker wins over the manager's, and open jobs are counted until they settle", async () => {
+  process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "pi-openshell-jobs-"));
+  const channel = new Channel();
+  const client = { sandbox: { execStream: () => channel.events() } } as unknown as OpenShellClient;
+  const counts: number[] = [];
+  const jobs = new JobManager({ toolName: "roam__jobs", onRunning: (running) => counts.push(running) });
+  const shared: string[] = [];
+  jobs.setWaker((content) => shared.push(content));
+  const news = new Promise<string>((resolve) => {
+    jobs.start(client, { sandbox: "demo", argv: ["true"], timeoutSecs: 30, notify: true, wake: resolve });
+  });
+  assert.deepEqual(counts, [1]);
+  channel.push({ type: "exit", exitCode: 0 });
+  channel.close();
+  assert.match(await news, /use roam__jobs \{ action: "status"/);
+  await delay(0);
+  assert.deepEqual(counts, [1, 0]);
+  assert.deepEqual(shared, []);
+});

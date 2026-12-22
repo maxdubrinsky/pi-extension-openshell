@@ -1,7 +1,7 @@
 {
   "name": "pi-extension-openshell",
-  "version": "0.2.0",
-  "description": "Manage NVIDIA OpenShell sandboxes from the pi coding agent through the official TypeScript SDK",
+  "version": "0.3.0",
+  "description": "Manage OpenShell sandboxes from the pi coding agent and Pi Roam through the official TypeScript SDK",
   "type": "module",
   "license": "Apache-2.0",
   "keywords": [
@@ -26,42 +26,48 @@
   },
   "files": [
     "src",
+    "roam",
     "README.md",
     "LICENSE"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
-    "typebox": "*"
+    "@earendil-works/pi-roam": "^1.10.0"
   },
   "peerDependenciesMeta": {
-    "@earendil-works/pi-ai": {
-      "optional": true
-    },
     "@earendil-works/pi-coding-agent": {
       "optional": true
     },
-    "typebox": {
+    "@earendil-works/pi-roam": {
       "optional": true
     }
   },
   "dependencies": {
     "@ai-openshell/sdk": "^0.1.13",
+    "typebox": "^1.0.0",
     "yaml": "^2.8.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-roam": "^1.11.0",
     "@types/node": "^24.0.0",
-    "typebox": "^1.0.0",
     "typescript": "^5.9.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p roam",
     "test": "node --test test/*.test.ts",
+    "sync:roam": "node scripts/sync-roam-version.mjs",
+    "check:roam": "npm run sync:roam && pi-roam plugin check .",
+    "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test \"test/roam/*.test.ts\"",
+    "prepack": "npm run sync:roam",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "engines": {
     "node": ">=20.3"
+  },
+  "chord": {
+    "plugins": [
+      "roam"
+    ]
   }
 }
