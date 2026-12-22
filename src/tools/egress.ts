@@ -1,6 +1,5 @@
 /** Network egress: inspect and change a sandbox's network policy, and read decisions. */
 
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 import { describeError } from "../client.ts";
@@ -18,12 +17,13 @@ import {
   type EnforcementMode,
   type PolicyInit,
 } from "../policy.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ToolHost } from "../host.ts";
+import { StringEnum } from "../schema.ts";
 
 const DECISION_PATTERN = /DENIED|ALLOWED|denied|allowed|blocked|network connections not allowed/i;
 
-export function registerEgressTools(pi: ExtensionAPI, context: Context): void {
-  pi.registerTool({
+export function registerEgressTools(host: ToolHost, context: Context): void {
+  host.registerTool({
     name: "openshell_egress",
     label: "OpenShell egress",
     description:

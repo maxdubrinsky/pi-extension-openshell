@@ -48,6 +48,16 @@ jobs:
         env:
           OPENSHELL_TEST_GATEWAY: http://127.0.0.1:28080
         run: node --test test/live.test.ts
+
+      # Pi Roam needs a newer Node than the pi CLI.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ">=26.15.1 <27"
+      - run: npm run check:roam
+      - name: Pi Roam plugin test
+        env:
+          OPENSHELL_TEST_GATEWAY: http://127.0.0.1:28080
+        run: npm run test:roam
       - name: Gateway logs
         if: failure()
         run: ./scripts/dev-gateway.sh logs || true

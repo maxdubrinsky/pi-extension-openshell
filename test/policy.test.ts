@@ -7,6 +7,7 @@ import {
   describeNetworkRules,
   emptyPolicy,
   inheritStaticFields,
+  loadPolicyFile,
   withEndpoint,
   withoutEndpoint,
   type PolicyShape,
@@ -91,4 +92,14 @@ test("describeNetworkRules flattens endpoints and names the presets", () => {
     describeNetworkRules({ version: 1, networkPolicies: { empty: { name: "empty", endpoints: [], binaries: [] } } })[0]!.endpoint,
     "(no endpoints)",
   );
+});
+
+test("loadPolicyFile resolves against the caller's directory and reads through its reader", async () => {
+  const read: string[] = [];
+  const readTextFile = async (path: string) => {
+    read.push(path);
+    return "version: 1\nnetworkPolicies: {}\n";
+  };
+  assert.deepEqual(await loadPolicyFile("policy.yaml", { cwd: "/work", readTextFile }), { version: 1, networkPolicies: {} });
+  assert.deepEqual(read, ["/work/policy.yaml"]);
 });

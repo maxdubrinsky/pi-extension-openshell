@@ -8,7 +8,6 @@ import {
   type ResolvedConfig,
   type SessionOverrides,
 } from "./config.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export type { Gateway };
 
@@ -89,8 +88,3 @@ export function rawWorkspaceScope(workspace: string | undefined): {
     ? { selection: { case: "workspace", value: workspace } }
     : { selection: { case: undefined } };
 }
-
-/** ExtensionContext plus the tool's own cancellation signal. */
-export type ToolSignal = AbortSignal | undefined;
-
-export type RegisterTools = (pi: ExtensionAPI, context: Context) => void;

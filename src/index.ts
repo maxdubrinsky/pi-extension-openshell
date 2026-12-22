@@ -26,6 +26,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { describeError } from "./client.ts";
 import { ConfigError } from "./config.ts";
 import { Context } from "./context.ts";
+import { JobManager } from "./jobs.ts";
 import { registerSandboxBashTool, DEFAULT_SANDBOX_WORKDIR } from "./tools/bash.ts";
 import { registerConfigTools } from "./tools/config.ts";
 import { registerEgressTools } from "./tools/egress.ts";
@@ -72,7 +73,22 @@ export default function openshellExtension(pi: ExtensionAPI) {
 
   registerSandboxBashTool(pi, context);
   registerSandboxTools(pi, context);
-  registerExecTools(pi, context);
+  const jobs = new JobManager();
+  // A finished background job pulls the agent's focus back: delivered as a
+  // follow-up so it lands when the current turn has nothing left to do.
+  if (typeof pi.sendMessage === "function") {
+    jobs.setWaker((content, kind) => {
+      // Distinct custom types so a consumer can tell a stall apart from a completion.
+      pi.sendMessage(
+        { customType: kind === "stall" ? "openshell-job-stall" : "openshell-job", content, display: true },
+        { deliverAs: "followUp", triggerTurn: true },
+      );
+    });
+  }
+  pi.on("session_shutdown", async () => {
+    jobs.stopAll();
+  });
+  registerExecTools(pi, context, jobs);
   registerConfigTools(pi, context);
   registerEgressTools(pi, context);
 

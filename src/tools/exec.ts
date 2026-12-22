@@ -1,13 +1,13 @@
 /** Running work inside sandboxes: exec, log tailing, and port forwards. */
 
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 import { describeError } from "../client.ts";
 import { workspaceScope, type Context } from "../context.ts";
 import { formatBytes, oneLine, truncateMiddle } from "../format.ts";
 import { describeJob, formatDuration, JobManager, STALL_AFTER_MS, type JobSnapshot, type JobStatus, type WaitReason } from "../jobs.ts";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ToolHost } from "../host.ts";
+import { StringEnum } from "../schema.ts";
 
 interface ExecDetails {
   exitCode?: number;
@@ -74,27 +74,24 @@ interface ForwardEntry {
 
 const PROGRESS_MIN_BYTES = 16 * 1024;
 
-export function registerExecTools(pi: ExtensionAPI, context: Context): void {
+/** Port forwards opened by the tools, for a host that has to close them itself. */
+export interface Forwards {
+  closeAll(): Promise<void>;
+}
+
+export function registerExecTools(
+  host: ToolHost,
+  context: Context,
+  jobs: JobManager,
+  onForwards: (open: number) => void = () => {},
+): Forwards {
   const forwards = new Map<string, ForwardEntry>();
   let nextForwardId = 1;
-  const jobs = new JobManager();
+  const drop = (id: string) => {
+    if (forwards.delete(id)) onForwards(forwards.size);
+  };
 
-  // A finished background job pulls the agent's focus back: delivered as a
-  // follow-up so it lands when the current turn has nothing left to do.
-  if (typeof pi.sendMessage === "function") {
-    jobs.setWaker((content, kind) => {
-      // Distinct custom types so a consumer can tell a stall apart from a completion.
-      pi.sendMessage(
-        { customType: kind === "stall" ? "openshell-job-stall" : "openshell-job", content, display: true },
-        { deliverAs: "followUp", triggerTurn: true },
-      );
-    });
-  }
-  pi.on("session_shutdown", async () => {
-    jobs.stopAll();
-  });
-
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_exec",
     label: "OpenShell exec",
     description:
@@ -156,6 +153,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
             environment: params.environment,
             timeoutSecs,
             notify: params.notify !== false,
+            ...(ctx.wake ? { wake: ctx.wake } : {}),
             ...(params.stall_after_secs !== undefined ? { stallAfterSecs: params.stall_after_secs } : {}),
           });
           const stallSecs = params.stall_after_secs ?? STALL_AFTER_MS / 1000;
@@ -167,7 +165,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
                   `started ${job.id} in ${job.sandbox}: ${job.command}`,
                   `stdout log: ${job.logs.stdout}`,
                   `stderr log: ${job.logs.stderr}`,
-                  `This session is woken when it exits${stallSecs > 0 ? `, or if it goes ${stallSecs}s without output` : ""}. Review output meanwhile with openshell_jobs { action: "status", id: "${job.id}" } or by reading the log files.`,
+                  `This session is woken when it exits${stallSecs > 0 ? `, or if it goes ${stallSecs}s without output` : ""}. Review output meanwhile with ${jobs.toolName} { action: "status", id: "${job.id}" } or by reading the log files.`,
                 ].join("\n"),
               },
             ],
@@ -248,7 +246,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_jobs",
     label: "OpenShell jobs",
     description:
@@ -347,7 +345,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
       }
     },
   });
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_logs",
     label: "OpenShell logs",
     description:
@@ -431,7 +429,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
     },
   });
 
-  pi.registerTool({
+  host.registerTool({
     name: "openshell_forward",
     label: "OpenShell port forward",
     description:
@@ -481,7 +479,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
           const entry = params.id ? forwards.get(params.id) : [...forwards.values()].find((item) => item.sandbox === params.sandbox);
           if (!entry) throw new Error(params.id ? `no forward with id ${params.id}` : "no forward matches that sandbox");
           await entry.close();
-          forwards.delete(entry.id);
+          drop(entry.id);
           return {
             content: [{ type: "text" as const, text: `closed ${entry.id} (${entry.localAddress} -> ${entry.sandbox}:${entry.targetPort})` }],
             details: { forward: { id: entry.id, sandbox: entry.sandbox, localAddress: entry.localAddress, targetPort: entry.targetPort } },
@@ -507,7 +505,8 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
           close: () => handle.close(),
         };
         forwards.set(entry.id, entry);
-        void handle.closed.finally(() => forwards.delete(entry.id));
+        onForwards(forwards.size);
+        void handle.closed.finally(() => drop(entry.id));
         return {
           content: [
             {
@@ -522,4 +521,10 @@ export function registerExecTools(pi: ExtensionAPI, context: Context): void {
       }
     },
   });
+
+  return {
+    closeAll: async () => {
+      await Promise.allSettled([...forwards.values()].map((entry) => entry.close()));
+    },
+  };
 }
