@@ -52,7 +52,7 @@ jobs:
       # Pi Roam needs a newer Node than the pi CLI.
       - uses: actions/setup-node@v4
         with:
-          node-version: 26
+          node-version: ">=26.15.1 <27"
       - run: npm run check:roam
       - name: Pi Roam plugin test
         env:

@@ -170,7 +170,7 @@ npm test                 # unit tests; the live test skips without a gateway
 OPENSHELL_TEST_GATEWAY=http://127.0.0.1:28080 node --test test/live.test.ts
 ./scripts/dev-gateway.sh down
 
-npm run check:roam       # the Pi Roam plugin; these two need Node 26.15 or newer
+npm run check:roam       # the Pi Roam plugin; these two need Node 26.15.1 or newer
 npm run test:roam        # its live test needs OPENSHELL_TEST_GATEWAY too
 ```
 
