@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -94,12 +97,10 @@ test("describeNetworkRules flattens endpoints and names the presets", () => {
   );
 });
 
-test("loadPolicyFile resolves against the caller's directory and reads through its reader", async () => {
-  const read: string[] = [];
-  const readTextFile = async (path: string) => {
-    read.push(path);
-    return "version: 1\nnetworkPolicies: {}\n";
-  };
-  assert.deepEqual(await loadPolicyFile("policy.yaml", { cwd: "/work", readTextFile }), { version: 1, networkPolicies: {} });
-  assert.deepEqual(read, ["/work/policy.yaml"]);
+test("loadPolicyFile resolves against the given directory and names the file it cannot parse", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-openshell-policy-"));
+  writeFileSync(join(dir, "policy.yaml"), "version: 1\nnetworkPolicies: {}\n");
+  writeFileSync(join(dir, "broken.yaml"), "version: [1\n");
+  assert.deepEqual(await loadPolicyFile("policy.yaml", dir), { version: 1, networkPolicies: {} });
+  await assert.rejects(loadPolicyFile("broken.yaml", dir), /policy file .*broken\.yaml: /);
 });
