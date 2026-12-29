@@ -8,8 +8,6 @@ import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { SandboxPolicySchema } from "@ai-openshell/sdk/raw";
 import { parse as parseYaml } from "yaml";
 
-import type { ToolContext } from "./host.ts";
-
 /** The shape SandboxClient.setPolicy accepts. */
 export type PolicyInit = MessageInitShape<typeof SandboxPolicySchema>;
 
@@ -83,9 +81,9 @@ export function asPolicyShape(policy: unknown): PolicyShape | undefined {
   return policy ? (policy as PolicyShape) : undefined;
 }
 
-export async function loadPolicyFile(path: string, ctx: ToolContext): Promise<PolicyShape> {
-  const full = isAbsolute(path) ? path : resolve(ctx.cwd, path);
-  const text = ctx.readTextFile ? await ctx.readTextFile(full) : await readFile(full, "utf8");
+export async function loadPolicyFile(path: string, cwd: string): Promise<PolicyShape> {
+  const full = isAbsolute(path) ? path : resolve(cwd, path);
+  const text = await readFile(full, "utf8");
   let parsed: unknown;
   try {
     parsed = parseYaml(text);

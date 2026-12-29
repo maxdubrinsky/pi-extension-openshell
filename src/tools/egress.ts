@@ -17,13 +17,13 @@ import {
   type EnforcementMode,
   type PolicyInit,
 } from "../policy.ts";
-import type { ToolHost } from "../host.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "../schema.ts";
 
 const DECISION_PATTERN = /DENIED|ALLOWED|denied|allowed|blocked|network connections not allowed/i;
 
-export function registerEgressTools(host: ToolHost, context: Context): void {
-  host.registerTool({
+export function registerEgressTools(pi: ExtensionAPI, context: Context): void {
+  pi.registerTool({
     name: "openshell_egress",
     label: "OpenShell egress",
     description:

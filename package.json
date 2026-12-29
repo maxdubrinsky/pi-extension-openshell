@@ -1,7 +1,7 @@
 {
   "name": "pi-extension-openshell",
   "version": "0.3.1",
-  "description": "Manage OpenShell sandboxes from the pi coding agent and Pi Roam through the official TypeScript SDK",
+  "description": "Manage OpenShell sandboxes from the pi coding agent through the official TypeScript SDK",
   "type": "module",
   "license": "Apache-2.0",
   "keywords": [
@@ -26,19 +26,14 @@
   },
   "files": [
     "src",
-    "roam",
     "README.md",
     "LICENSE"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-roam": "^1.10.0"
+    "@earendil-works/pi-coding-agent": "*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": {
-      "optional": true
-    },
-    "@earendil-works/pi-roam": {
       "optional": true
     }
   },
@@ -49,25 +44,15 @@
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-roam": "^1.11.0",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc -p roam",
+    "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "sync:roam": "node scripts/sync-roam-version.mjs",
-    "check:roam": "npm run sync:roam && pi-roam plugin check .",
-    "test:roam": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test \"test/roam/*.test.ts\"",
-    "prepack": "npm run sync:roam",
     "prepublishOnly": "npm run typecheck && npm test"
   },
   "engines": {
     "node": ">=20.3"
-  },
-  "chord": {
-    "plugins": [
-      "roam"
-    ]
   }
 }

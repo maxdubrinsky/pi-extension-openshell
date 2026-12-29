@@ -8,14 +8,14 @@ import { Type } from "typebox";
 import { describeError } from "../client.ts";
 import { rawWorkspaceScope, workspaceScope, type Context } from "../context.ts";
 import { formatAge, formatLabels, table } from "../format.ts";
-import type { ToolHost } from "../host.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadPolicyFile } from "../policy.ts";
 import { StringEnum } from "../schema.ts";
 
 const MAX_LIST_LIMIT = 500;
 
-export function registerSandboxTools(host: ToolHost, context: Context): void {
-  host.registerTool({
+export function registerSandboxTools(pi: ExtensionAPI, context: Context): void {
+  pi.registerTool({
     name: "openshell_status",
     label: "OpenShell status",
     description:
@@ -63,7 +63,7 @@ export function registerSandboxTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_list",
     label: "OpenShell sandboxes",
     description: "List OpenShell sandboxes with phase, age, workspace, template, and labels.",
@@ -130,7 +130,7 @@ export function registerSandboxTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_create",
     label: "Create OpenShell sandbox",
     description:
@@ -166,7 +166,7 @@ export function registerSandboxTools(host: ToolHost, context: Context): void {
       try {
         const { client } = await context.gateway(ctx.cwd);
         const workspace = await context.workspace(ctx.cwd, params.workspace);
-        const policy = params.policy_file ? ((await loadPolicyFile(params.policy_file, ctx)) as SandboxSpec["policy"]) : undefined;
+        const policy = params.policy_file ? ((await loadPolicyFile(params.policy_file, ctx.cwd)) as SandboxSpec["policy"]) : undefined;
         const common = {
           ...workspaceScope(workspace),
           name: params.name,
@@ -223,7 +223,7 @@ export function registerSandboxTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_lifecycle",
     label: "OpenShell sandbox lifecycle",
     description: "Stop, start, suspend, or resume an existing OpenShell sandbox and report the resulting phase.",
@@ -273,7 +273,7 @@ export function registerSandboxTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_delete",
     label: "Delete OpenShell sandbox",
     description:

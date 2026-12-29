@@ -7,15 +7,15 @@ import { describeError } from "../client.ts";
 import { workspaceScope, type Context } from "../context.ts";
 import { formatLabels, table, truncateMiddle } from "../format.ts";
 import { asPolicyShape, inheritStaticFields, loadPolicyFile, waitForActivePolicy, type PolicyInit } from "../policy.ts";
-import type { ToolHost } from "../host.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "../schema.ts";
 
 function templateName(template: SandboxWorkloadTemplate): string {
   return template.metadata?.name ?? "(unnamed)";
 }
 
-export function registerConfigTools(host: ToolHost, context: Context): void {
-  host.registerTool({
+export function registerConfigTools(pi: ExtensionAPI, context: Context): void {
+  pi.registerTool({
     name: "openshell_policy",
     label: "OpenShell policy",
     description:
@@ -39,7 +39,7 @@ export function registerConfigTools(host: ToolHost, context: Context): void {
 
         if (params.action === "set") {
           if (!params.policy_file) throw new Error("policy_file is required for set");
-          const update = await loadPolicyFile(params.policy_file, ctx);
+          const update = await loadPolicyFile(params.policy_file, ctx.cwd);
           // Static policy fields must match the create-time policy, so inherit any
           // field the file omits instead of sending a policy that would remove them.
           const current = await client.sandbox.getConfig(params.sandbox, workspaceScope(workspace));
@@ -91,7 +91,7 @@ export function registerConfigTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_providers",
     label: "OpenShell providers",
     description: "List the providers attached to a sandbox, or attach and detach one by name.",
@@ -145,7 +145,7 @@ export function registerConfigTools(host: ToolHost, context: Context): void {
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_templates",
     label: "OpenShell templates",
     description: "List, create, or delete reusable sandbox workload templates.",

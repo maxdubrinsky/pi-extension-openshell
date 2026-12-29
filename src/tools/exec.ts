@@ -6,7 +6,7 @@ import { describeError } from "../client.ts";
 import { workspaceScope, type Context } from "../context.ts";
 import { formatBytes, oneLine, truncateMiddle } from "../format.ts";
 import { describeJob, formatDuration, JobManager, STALL_AFTER_MS, type JobSnapshot, type JobStatus, type WaitReason } from "../jobs.ts";
-import type { ToolHost } from "../host.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "../schema.ts";
 
 interface ExecDetails {
@@ -74,24 +74,11 @@ interface ForwardEntry {
 
 const PROGRESS_MIN_BYTES = 16 * 1024;
 
-/** Port forwards opened by the tools, for a host that has to close them itself. */
-export interface Forwards {
-  closeAll(): Promise<void>;
-}
-
-export function registerExecTools(
-  host: ToolHost,
-  context: Context,
-  jobs: JobManager,
-  onForwards: (open: number) => void = () => {},
-): Forwards {
+export function registerExecTools(pi: ExtensionAPI, context: Context, jobs: JobManager): void {
   const forwards = new Map<string, ForwardEntry>();
   let nextForwardId = 1;
-  const drop = (id: string) => {
-    if (forwards.delete(id)) onForwards(forwards.size);
-  };
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_exec",
     label: "OpenShell exec",
     description:
@@ -153,7 +140,6 @@ export function registerExecTools(
             environment: params.environment,
             timeoutSecs,
             notify: params.notify !== false,
-            ...(ctx.wake ? { wake: ctx.wake } : {}),
             ...(params.stall_after_secs !== undefined ? { stallAfterSecs: params.stall_after_secs } : {}),
           });
           const stallSecs = params.stall_after_secs ?? STALL_AFTER_MS / 1000;
@@ -165,7 +151,7 @@ export function registerExecTools(
                   `started ${job.id} in ${job.sandbox}: ${job.command}`,
                   `stdout log: ${job.logs.stdout}`,
                   `stderr log: ${job.logs.stderr}`,
-                  `This session is woken when it exits${stallSecs > 0 ? `, or if it goes ${stallSecs}s without output` : ""}. Review output meanwhile with ${jobs.toolName} { action: "status", id: "${job.id}" } or by reading the log files.`,
+                  `This session is woken when it exits${stallSecs > 0 ? `, or if it goes ${stallSecs}s without output` : ""}. Review output meanwhile with openshell_jobs { action: "status", id: "${job.id}" } or by reading the log files.`,
                 ].join("\n"),
               },
             ],
@@ -246,7 +232,7 @@ export function registerExecTools(
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_jobs",
     label: "OpenShell jobs",
     description:
@@ -345,7 +331,7 @@ export function registerExecTools(
       }
     },
   });
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_logs",
     label: "OpenShell logs",
     description:
@@ -429,7 +415,7 @@ export function registerExecTools(
     },
   });
 
-  host.registerTool({
+  pi.registerTool({
     name: "openshell_forward",
     label: "OpenShell port forward",
     description:
@@ -479,7 +465,7 @@ export function registerExecTools(
           const entry = params.id ? forwards.get(params.id) : [...forwards.values()].find((item) => item.sandbox === params.sandbox);
           if (!entry) throw new Error(params.id ? `no forward with id ${params.id}` : "no forward matches that sandbox");
           await entry.close();
-          drop(entry.id);
+          forwards.delete(entry.id);
           return {
             content: [{ type: "text" as const, text: `closed ${entry.id} (${entry.localAddress} -> ${entry.sandbox}:${entry.targetPort})` }],
             details: { forward: { id: entry.id, sandbox: entry.sandbox, localAddress: entry.localAddress, targetPort: entry.targetPort } },
@@ -505,8 +491,7 @@ export function registerExecTools(
           close: () => handle.close(),
         };
         forwards.set(entry.id, entry);
-        onForwards(forwards.size);
-        void handle.closed.finally(() => drop(entry.id));
+        void handle.closed.finally(() => forwards.delete(entry.id));
         return {
           content: [
             {
@@ -521,10 +506,4 @@ export function registerExecTools(
       }
     },
   });
-
-  return {
-    closeAll: async () => {
-      await Promise.allSettled([...forwards.values()].map((entry) => entry.close()));
-    },
-  };
 }

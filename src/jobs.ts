@@ -56,8 +56,6 @@ export interface StartJobOptions {
   timeoutSecs: number;
   /** Wake the session when the job exits (default true). */
   notify: boolean;
-  /** Where this job's exit or stall is announced; the manager's waker when omitted. */
-  wake?: (content: string, kind: WakeKind) => void;
   /** Report a still-running job that has been silent this long (0 disables). */
   stallAfterSecs?: number;
 }
@@ -92,7 +90,6 @@ interface Job extends JobSnapshot {
   stdoutTail: string;
   stderrTail: string;
   notify: boolean;
-  wake?: (content: string, kind: WakeKind) => void;
   controller: AbortController;
   done: Promise<void>;
   stallAfterMs: number;
@@ -175,17 +172,7 @@ export function describeJob(job: JobSnapshot): string {
 export class JobManager {
   private jobs = new Map<string, Job>();
   private nextId = 1;
-  /** Jobs whose stream or logs are still open, stopped ones included until they settle. */
-  private open = 0;
   private wake: ((content: string, kind: WakeKind) => void) | undefined;
-  /** The jobs tool's name as the agent calls it, for messages that point at it. */
-  readonly toolName: string;
-  private onRunning: (running: number) => void;
-
-  constructor(options: { toolName?: string; onRunning?: (running: number) => void } = {}) {
-    this.toolName = options.toolName ?? "openshell_jobs";
-    this.onRunning = options.onRunning ?? (() => {});
-  }
 
   /** How to reach the session from a background completion or stall. */
   setWaker(wake: (content: string, kind: WakeKind) => void): void {
@@ -211,7 +198,6 @@ export class JobManager {
       stdoutTail: "",
       stderrTail: "",
       notify: options.notify,
-      ...(options.wake ? { wake: options.wake } : {}),
       controller: new AbortController(),
       done: Promise.resolve(),
       stallAfterMs: Math.round((options.stallAfterSecs ?? STALL_AFTER_MS / 1000) * 1000),
@@ -222,8 +208,7 @@ export class JobManager {
       seenStderrBytes: 0,
     };
     this.jobs.set(id, job);
-    this.onRunning(++this.open);
-    job.done = this.run(client, job, options).finally(() => this.onRunning(--this.open));
+    job.done = this.run(client, job, options);
     this.scheduleStallCheck(job);
     return snapshot(job);
   }
@@ -487,26 +472,24 @@ export class JobManager {
   }
 
   private announceStall(job: Job, idleMs: number): void {
-    const wake = job.wake ?? this.wake;
-    if (!wake) return;
+    if (!this.wake) return;
     const elapsedMs = Date.now() - job.startedAt;
     const lines = [
       `OpenShell exec ${job.id} in sandbox ${job.sandbox} has produced no output for ${formatDuration(idleMs)} and is still running after ${formatDuration(elapsedMs)} (${formatBytes(job.stdoutBytes)} stdout, ${formatBytes(job.stderrBytes)} stderr so far).`,
-      `A quiet job may be working with no output, or it may be deadlocked. Check it with ${this.toolName} { action: "status" } and read the tail; stop it with { action: "stop" } if it is stuck.`,
+      `A quiet job may be working with no output, or it may be deadlocked. Check it with openshell_jobs { action: "status" } and read the tail; stop it with { action: "stop" } if it is stuck.`,
     ];
     const tail = tailText(job.stdoutTail, WAKE_TAIL_CHARS);
     if (tail) lines.push("", "stdout tail:", tail);
     lines.push("", `Full output: ${job.logs.stdout}`, `Full stderr: ${job.logs.stderr}`);
     try {
-      wake(lines.join("\n"), "stall");
+      this.wake(lines.join("\n"), "stall");
     } catch {
       // The session may already be gone; the log files remain.
     }
   }
 
   private announce(job: Job): void {
-    const wake = job.wake ?? this.wake;
-    if (!wake) return;
+    if (!this.wake) return;
     const lines = [
       `OpenShell exec ${job.id} ${job.phase === "exited" ? `exited with code ${job.exitCode}` : "failed"} in sandbox ${job.sandbox} after ${formatDuration(job.durationMs)} (${formatBytes(job.stdoutBytes)} stdout, ${formatBytes(job.stderrBytes)} stderr).`,
     ];
@@ -520,10 +503,10 @@ export class JobManager {
       "",
       `Full output: ${job.logs.stdout}`,
       `Full stderr: ${job.logs.stderr}`,
-      `Read the logs directly with read, or use ${this.toolName} { action: "status", id: "${job.id}" }.`,
+      `Read the logs directly with read, or use openshell_jobs { action: "status", id: "${job.id}" }.`,
     );
     try {
-      wake(lines.join("\n"), "exit");
+      this.wake(lines.join("\n"), "exit");
     } catch {
       // The session may already be gone; the log files remain.
     }
