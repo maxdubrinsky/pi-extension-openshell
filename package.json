@@ -1,6 +1,6 @@
 {
   "name": "pi-extension-openshell",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Manage OpenShell sandboxes from the pi coding agent through the official TypeScript SDK",
   "type": "module",
   "license": "Apache-2.0",
@@ -39,7 +39,7 @@
     }
   },
   "dependencies": {
-    "@ai-openshell/sdk": "^0.1.14",
+    "@ai-openshell/sdk": "^0.1.15",
     "yaml": "^2.8.0"
   },
   "devDependencies": {

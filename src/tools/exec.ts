@@ -7,6 +7,7 @@ import { workspaceScope, type Context } from "../context.ts";
 import { formatBytes, oneLine, truncateMiddle } from "../format.ts";
 import { describeJob, formatDuration, JobManager, STALL_AFTER_MS, type JobSnapshot, type JobStatus, type WaitReason } from "../jobs.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ForwardOptions } from "@ai-openshell/sdk";
 import { StringEnum } from "../schema.ts";
 
 interface ExecDetails {
@@ -73,6 +74,18 @@ interface ForwardEntry {
 }
 
 const PROGRESS_MIN_BYTES = 16 * 1024;
+
+/** Build the SDK forward options from the tool params; new SDK options pass straight through. */
+export function forwardOptions(params: { target_port?: number; local_port?: number; half_close_idle_secs?: number }, workspace: string | undefined): ForwardOptions {
+  return {
+    ...workspaceScope(workspace),
+    targetPort: params.target_port as number,
+    localPort: params.local_port ?? 0,
+    ...(params.half_close_idle_secs !== undefined
+      ? { halfCloseIdleTimeoutSecs: params.half_close_idle_secs }
+      : {}),
+  };
+}
 
 export function registerExecTools(pi: ExtensionAPI, context: Context, jobs: JobManager): void {
   const forwards = new Map<string, ForwardEntry>();
@@ -429,6 +442,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context, jobs: JobM
       sandbox: Type.Optional(Type.String({ description: "Sandbox name (start)." })),
       target_port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535, description: "Loopback port inside the sandbox (start)." })),
       local_port: Type.Optional(Type.Integer({ minimum: 0, maximum: 65535, description: "Local port to bind (start, default ephemeral)." })),
+      half_close_idle_secs: Type.Optional(Type.Integer({ minimum: 0, description: "After a local client half-closes its request, seconds to wait for the next response byte before closing the forward. Each response chunk restarts the wait; the SDK default is 300, and 0 waits indefinitely." })),
       workspace: Type.Optional(Type.String()),
       id: Type.Optional(Type.String({ description: "Forward id to close (stop)." })),
     }),
@@ -476,11 +490,7 @@ export function registerExecTools(pi: ExtensionAPI, context: Context, jobs: JobM
         if (!params.target_port) throw new Error("target_port is required to start a forward");
         const { client } = await context.gateway(ctx.cwd);
         const workspace = await context.workspace(ctx.cwd, params.workspace);
-        const handle = await client.sandbox.forward(params.sandbox, {
-          ...workspaceScope(workspace),
-          targetPort: params.target_port,
-          localPort: params.local_port ?? 0,
-        });
+        const handle = await client.sandbox.forward(params.sandbox, forwardOptions(params, workspace));
         const entry: ForwardEntry = {
           id: `f${nextForwardId++}`,
           sandbox: params.sandbox,
