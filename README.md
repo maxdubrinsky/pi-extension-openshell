@@ -63,7 +63,7 @@ The default local gateway requires mTLS, so point `clientCert`/`clientKey` at th
 | `openshell_logs` | Tail gateway logs and platform events with level and source filters |
 | `openshell_lifecycle` | Stop, start, suspend, or resume, reporting the resulting phase |
 | `openshell_delete` | Delete with the typed outcome, waiting for cleanup when it is only accepted |
-| `openshell_forward` | Start, list, or close loopback TCP forwards into a sandbox (process-lifetime) |
+|| openshell_forward | Start, list, or close loopback TCP forwards into a sandbox; pass half_close_idle_secs to keep a half-closed forward open while the sandbox finishes its response (process-lifetime) |
 | `openshell_policy` | Read the effective policy, settings, hashes, and source; apply a policy file |
 | `openshell_providers` | List, attach, or detach providers on a sandbox |
 | `openshell_templates` | List, create, or delete workload templates |
